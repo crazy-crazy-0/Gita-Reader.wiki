@@ -1,68 +1,139 @@
 # Contributing
 
-## House rules
+## 1. House rules
 
-1. **The corpus is data, not code.** Changing content means regenerating JSON with the
-   scripts in `tools/`, not hand-editing files under `assets/data`.
+1. **The corpus is data, not code.** Change content by regenerating JSON with the scripts in
+   `tools/`, never by hand-editing files under `assets/data`.
 2. **Never break the numbering invariant.** Every chapter must hold exactly
-   `canonical_count + 1` records and the last must be a colophon. `tools/build_audio_assets.py`
-   fails the build if that stops being true — that failure is the point.
-3. **Do not commit the audio.** It is 116 MB and regenerable.
-4. **Keep the app offline.** No `INTERNET` permission, no runtime downloads. If a feature
-   needs the network, it needs a design discussion first.
+   `canonical_count + 1` records and the last must be a colophon. The audio build fails if that
+   stops being true — that failure is the feature.
+3. **Do not commit the audio.** It is 116 MB and regenerable in minutes.
+4. **Keep the app offline.** No `INTERNET` permission, no runtime downloads. A feature that
+   needs the network needs a design discussion first, because offline is the product.
+5. **One source of truth for UI state.** Screens read `AppUiState` and call ViewModel
+   functions. Nothing else holds mutable screen state.
 
-## Adding a language
+## 2. Getting set up
 
-The app currently supports English, Hindi and Odia. To add another:
-
-1. Add the language to `Language` in `data/Models.kt` with its key, English label and native
-   label.
-2. Add the interface strings — a `Strings(...)` instance in `ui/Strings.kt` and a branch in
-   `stringsFor()`.
-3. Produce `assets/data/<key>/chapter_1..18.json` in the schema described in
-   [Data and assets](Data-and-Assets).
-4. Add the language's commentators to `versions` in `assets/data/index.json`.
-5. Nothing else. The language picker iterates `Language.entries`, the version list comes from
-   the registry, and the chapter list reads `meaning[<key>]`.
-
-## Adding a commentator
-
-1. Normalise their text into the bundle for the language they write in, using
-   `tools/normalize.py` as the template.
-2. Add an entry to `versions.<lang>` in `index.json` with a stable `key` and a display name.
-3. If they have commentary, populate `cm`; if they only translate, leave `cm` empty and the
-   verse screen will skip the commentary card for them.
-
-## Regenerating the Odia layer
-
-The Odia bundle is built in two stages, because translation is a long-running external step:
-
-```
-tools/normalize.py       emits data/{en,hi,sa} and the translation jobs
-tools/mkbatch.py         splits a job into ~11k-character batches with [c.v] keys
-tools/ingest.py          validates that a batch came back with every key, then stores it
-tools/assemble_odia.py   builds data/od/ from the ingested batches
+```bash
+git clone https://github.com/crazy-crazy-0/Gita-Reader.git
+cd Gita-Reader
+python3 tools/fetch_audio.py 600
+python3 tools/build_audio_assets.py
+./gradlew :app:assembleDebug
 ```
 
-`ingest.py` is the important one: it fails loudly if a batch loses or reorders a key, so a
-truncated translation can never silently shift one verse's text onto another.
+Requirements: JDK 17, Android SDK platform 36, build-tools 36.0.0.
 
-## Testing
+Skipping the two Python steps gives you a working but silent app, which is fine for UI work.
 
-There is no test suite yet. What exists instead:
+## 3. Adding a language
 
-- `tools/build_audio_assets.py` asserts the chapter/verse invariant on every CI run.
-- The audio fetch verifies every file against upstream sizes and MP3 magic bytes.
-- `./gradlew :app:assembleDebug` is the compile gate.
+The app supports English, Hindi and Odia. To add a fourth:
 
-The highest-value test to add first would be a JVM unit test around `AppUiState` helpers and
-`PlaybackController` state transitions with a fake player.
+**Step 1 — the enum.** In `data/Models.kt`:
 
-## Reporting a problem
+```kotlin
+enum class Language(val key: String, val label: String, val nativeLabel: String) {
+    ENGLISH("en", "English", "English"),
+    HINDI("hi", "Hindi", "हिन्दी"),
+    ODIA("od", "Odia", "ଓଡ଼ିଆ"),
+    TAMIL("ta", "Tamil", "தமிழ்");   // add here
+}
+```
 
-Include the chapter and verse, the language, the version (commentator) selected, and what you
-expected. For playback issues, say whether the app was in the foreground.
+**Step 2 — interface strings.** In `ui/Strings.kt`, add a field-complete instance and a branch
+in `stringsFor()`. The compiler will tell you if you miss a field, because `Strings` is a data
+class with no defaults.
+
+**Step 3 — the bundle.** Produce `assets/data/ta/chapter_1..18.json` in the schema described in
+[Data and Assets](Data-and-Assets#2-chapter-document).
+
+**Step 4 — the registry.** Add `versions.ta` to `assets/data/index.json` listing that
+language's commentators.
+
+**Step 5 — nothing else.** The language picker iterates `Language.entries`, the commentator
+list comes from the registry, and the chapter list reads `meaning["ta"]`. No screen needs
+changing.
+
+## 4. Adding a commentator
+
+1. Normalise their text into the bundle for the language they write in. `tools/normalize.py`
+   is the template; it strips footnote markers, verse prefixes and filler sentences.
+2. Add an entry to `versions.<lang>` in `index.json` with a stable `key` (short, lowercase,
+   used only internally) and a display `author` name.
+3. Populate `cm` if they wrote commentary; leave it `""` if they only translate, and the verse
+   screen will omit the commentary card for them.
+
+The same key can appear in more than one language bundle — `sankar` (Shankaracharya) carries
+English text in `en` and Hindi text in `hi`.
+
+## 5. Regenerating the Odia layer
+
+Translation is a long-running external step, so it is batched:
+
+```mermaid
+flowchart LR
+    A[normalize.py] -->|emits data/en,hi,sa + jobs.json| B[mkbatch.py]
+    B -->|~11k-char batches with c.v keys| C[translator]
+    C --> D[ingest.py]
+    D -->|validates every key returned| E[assemble_odia.py]
+    E --> F[data/od/]
+```
+
+`ingest.py` is the load-bearing one. It splits the returned text on the `[c.v]` markers and
+**fails loudly if any key is missing, duplicated or unexpected**. Without it, a truncated
+translation would silently shift one verse's text onto another and the error would be invisible
+in review.
+
+## 6. Code conventions
+
+- Kotlin only, no Java sources.
+- State classes are immutable `data class`es; mutation happens through `copy()` on the flow.
+- Suspend functions for anything that touches IO; no blocking calls on the main thread.
+- Every user-visible string comes from `LocalStrings.current`, never a hardcoded literal.
+- Compose functions are small and take state plus lambdas; no ViewModel reference is passed
+  into a screen.
+- Comment the *why* for anything non-obvious. The existing code comments explain decisions
+  (why `REPEAT_MODE_ONE`, why `noCompress`, why the numbering assertion), not mechanics.
+
+## 7. Testing
+
+There is no unit test suite yet. What guards correctness today:
+
+| Guard | What it catches |
+|---|---|
+| `build_audio_assets.py` alignment assertion | a source dataset whose numbering shifted |
+| `fetch_audio.py` size and magic-byte checks | truncated or error-page downloads |
+| `./gradlew :app:assembleDebug` | compilation, resource and manifest errors |
+| The CI workflow | the whole pipeline on a clean machine |
+
+**The highest-value test to add first** is a JVM unit test over `AppUiState` helpers
+(`activeVersionKey`, `audioFor`, `verse`) and over `PlaybackController` transitions with a fake
+player. Both are pure logic with no Android dependency beyond the player interface.
+
+## 8. Pull request checklist
+
+- [ ] `./gradlew :app:assembleDebug` succeeds with no new warnings
+- [ ] If data changed: `python3 tools/build_audio_assets.py` still prints
+      `alignment ok`
+- [ ] No `INTERNET` permission added
+- [ ] New UI strings exist in all three `Strings` instances
+- [ ] `versionCode` and `versionName` bumped if this is a release-worthy change
+- [ ] The PR description says which chapter and verse you checked, and in which language
+
+## 9. Reporting a problem
+
+Include:
+
+- chapter and verse (e.g. 2.47)
+- language, and which commentator is selected
+- what you expected versus what happened
+- for audio issues, whether the app was in the foreground
+
+Data problems (wrong text, missing translation) are usually upstream, but they are worth
+reporting here too — if enough are reported, a corrected bundle can ship.
 
 ---
 
-[Home](Home) · [Architecture](Architecture) · [Data](Data-and-Assets) · [Audio](Recitation-Audio) · [Build](Build-and-Release) · [Quality](Data-Quality) · [Contributing](Contributing)
+[Home](Home) · [UI](User-Interface) · [Architecture](Architecture) · [Data](Data-and-Assets) · [Audio](Recitation-Audio) · [Build](Build-and-Release) · [Quality](Data-Quality) · [Contributing](Contributing) · [Troubleshooting](Troubleshooting) · [Roadmap](Roadmap)
